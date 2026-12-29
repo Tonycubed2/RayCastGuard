@@ -1,0 +1,107 @@
+name: Upload to Nexus Mods
+
+# Runs on a push to main that adds dist/RayCastGuard-<version>.zip or changes VERSION. Nothing is built here: the zip is the
+# one built on Tony's PC, the changelog is dist/RayCastGuard-<version>-changelog.txt. Version 2 is uploaded to Nexus by hand
+# (new page), so the first automatic upload is 3. Needs, in the "nexus" environment: secret NEXUSMODS_API_KEY, and the page's
+# File ID and Unique Mod ID (variables NEXUSMODS_FILE_ID / NEXUSMODS_MOD_ID, or written below as defaults).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "dist/RayCastGuard-*.zip"
+      - "VERSION"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version (e.g. 6): uploads dist/RayCastGuard-<version>.zip"
+        required: true
+      changelog:
+        description: "Changelog text (plain text; use ' | ' to separate lines)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    environment: nexus
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Version, changelog and settings
+        id: in
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_VERSION: ${{ inputs.version }}
+          IN_CHANGELOG: ${{ inputs.changelog }}
+          HAS_KEY: ${{ secrets.NEXUSMODS_API_KEY != '' }}
+          FILE_ID: ${{ vars.NEXUSMODS_FILE_ID || '' }}
+          MOD_ID: ${{ vars.NEXUSMODS_MOD_ID || '' }}
+        run: |
+          if [ -n "$IN_VERSION" ]; then
+            version="$IN_VERSION"; text="$(printf '%s\n' "$IN_CHANGELOG" | sed 's/ | /\n/g')"
+          else
+            version="$(tr -d ' \r\n' < VERSION)"
+            log="dist/RayCastGuard-$version-changelog.txt"
+            text=""; if [ -f "$log" ]; then text="$(tr -d '\r' < "$log")"; fi
+          fi
+          skip=false
+          if [ "$HAS_KEY" != "true" ] || [ -z "$FILE_ID" ] || [ -z "$MOD_ID" ]; then
+            echo "::notice::Nexus settings not set yet (NEXUSMODS_API_KEY, NEXUSMODS_FILE_ID, NEXUSMODS_MOD_ID in the nexus environment) - not uploading"
+            skip=true
+          elif [ -z "$IN_VERSION" ] && [[ "$version" =~ ^[0-9]+$ ]] && [ "$version" -le 2 ]; then
+            echo "Version $version was uploaded to Nexus by hand - nothing to do"; skip=true
+          elif [ -z "$IN_VERSION" ] && gh release view "v$version" > /dev/null 2>&1; then
+            echo "v$version is already released - nothing to do"; skip=true
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          { echo "text<<CHANGELOG_EOF"; printf '%s\n' "$text"; echo "CHANGELOG_EOF"; } >> "$GITHUB_OUTPUT"
+
+      - name: Make sure the zip is there and complete
+        if: steps.in.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.in.outputs.version }}
+        run: |
+          zip="dist/RayCastGuard-$VERSION.zip"
+          if [ ! -f "$zip" ]; then echo "::error::$zip is not in the repository"; exit 1; fi
+          unzip -l "$zip"
+          for f in SKSE/Plugins/RayCastGuard.dll RayCastGuard_GPL-3.0.txt MinHook_license.txt; do
+            if ! unzip -l "$zip" "$f" > /dev/null; then echo "::error::MISSING $f in $zip - not uploading"; exit 1; fi
+          done
+          cp "$zip" RayCastGuard.zip
+
+      - name: Create the GitHub release
+        if: steps.in.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.in.outputs.version }}
+          NOTES: ${{ steps.in.outputs.text }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Release $tag already exists, leaving it as it is"
+          else
+            printf '%s\n' "${NOTES:-RayCastGuard $VERSION}" > notes.txt
+            gh release create "$tag" "dist/RayCastGuard-$VERSION.zip" --target "$GITHUB_SHA" --title "RayCastGuard $VERSION" --notes-file notes.txt
+          fi
+
+      - name: Upload to Nexus Mods
+        if: steps.in.outputs.skip != 'true'
+        uses: Nexus-Mods/upload-action@main
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ vars.NEXUSMODS_FILE_ID || '' }}
+          filename: RayCastGuard.zip
+          display_name: RayCastGuard
+          version: ${{ steps.in.outputs.version }}
+          mod_id: ${{ vars.NEXUSMODS_MOD_ID || '' }}
+          changelog: ${{ steps.in.outputs.text }}
+          update_mod_version: true

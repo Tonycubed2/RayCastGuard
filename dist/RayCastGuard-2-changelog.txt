@@ -1,0 +1,4 @@
+Version 2
+- First release on Nexus.
+- Fixes a freeze when the game traces a ray with a garbage end point through the terrain.
+- Fixes a crash (SkyrimSE.exe+BEA89C) when an NPC checks its line of sight while a physics object is being removed.
